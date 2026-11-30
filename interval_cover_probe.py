@@ -3,7 +3,7 @@
 # Run `run` on a small box with P at a corner and threshold T = (W(P) + 1)/wd. Since the capture at P is < T, a correct checker
 # must end with "violation", "split limit" or "time limit", and must not accept (finished, 0 violations, 0 limit boxes). If it accepts, there is a hole.
 # Usage: python interval_cover_probe.py <point file> [--n 40] [--seed 1] [--minutes 1] [--ds 10] [--dt 30]
-import argparse, random, time
+import argparse, random, sys, time
 from fractions import Fraction as F
 import interval_cover as ic
 
@@ -38,6 +38,7 @@ if __name__ == "__main__":
     ap.add_argument("--ds", type=int, default=10, help="width 2^-ds of the box in s, sy (coordinate units)")
     ap.add_argument("--dt", type=int, default=30, help="width 2^-dt of the box in t")
     a = ap.parse_args()
+    ic.need(a.n >= 1, "--n must be at least 1")
     L, cd, wd, pts = ic.load(a.path)
     half = F(L, 2) - F(cd, 2)
     rs = random.Random(a.seed); out = {"accepted (hole)": 0, "violation": 0, "limit": 0, "time limit": 0}; caps = []
@@ -47,6 +48,7 @@ if __name__ == "__main__":
     for i in range(a.n):
         s, sy, t = pick(rs, half, i % 3)
         s, sy = min(max(s, F(0)), half - ds), min(max(sy, F(0)), half - ds)
+        t = min(t, F(7, 16) - dt)  # the box must stay inside t <= 7/16
         W = capture(pts, cd, s, sy, t); caps.append(F(W, wd))
         # put P at one of the corners of the box (s, sy at the lower or upper end, t at the lower or upper end; t >= 0)
         bs = (s, s + ds) if rs.random() < 0.5 or s < ds else (s - ds, s)
@@ -61,3 +63,4 @@ if __name__ == "__main__":
               f" (boxes {r['nbox']}, {time.time() - t0:.1f}s)", flush=True)
     print("Result:", out, f"minimum capture {float(min(caps)):.6f}")
     print("No hole (0 accepted)" if out["accepted (hole)"] == 0 else "HOLE: accepted a box that must not be accepted")
+    sys.exit(0 if out["accepted (hole)"] == 0 else 1)

@@ -1,6 +1,7 @@
 # Tests for interval_cover.py: (1) classifications agree with direct computation, (2) conclusions on small certificates match the known answers.
 # Usage: python interval_cover_tests.py
-import math, random
+#   Exit status: 0 only if every test gave the expected result.
+import hashlib, json, math, os, random, subprocess, sys, tempfile
 from fractions import Fraction as F
 import interval_cover as ic
 
@@ -108,6 +109,125 @@ def test_bip_sound(trials=400, seed=3):
                 bad += 1
     print(f"opposite-sides stage check: accepted {nacc} boxes, cases with capture < T at a random pose {bad}")
     return bad == 0 and nacc > 0
+
+
+def test_pair_sound(trials=600, seed=9):
+    """The same check as test_bip_sound for the conflict stage (stage2, ordinary boxes only)."""
+    rs = random.Random(seed); cd = 1000; H = (cd // 2) << ic.E; bad = 0; nacc = 0; ncall = 0
+    for _ in range(trials):
+        ws = rs.choice([1, 8, 64]) << (ic.E - 3); wt = rs.choice([1, 16, 256]) << (ic.K - 16)
+        s0 = rs.randrange(0, 2000 << ic.E); y0 = rs.randrange(0, 2000 << ic.E); m0 = rs.choice([0, rs.randrange(0, 1 << (ic.K - 6))])
+        box = (s0, s0 + ws, 0, 0, y0, y0 + ws, 0, 0, m0, m0 + wt); M = ic.basis(m0, wt)
+        cx, cy, _ = pose_of(s0 / (1 << ic.E), y0 / (1 << ic.E), m0 / (1 << ic.K), cd)
+        pts = []
+        for _ in range(rs.randrange(2, 14)):
+            side = rs.randrange(4); u = int(rs.uniform(-520, 520)); o = int(rs.choice([-500, 500]) + rs.uniform(-3, 3))
+            X, Y = (int(cx) + u, int(cy) + o) if side < 2 else (int(cx) + o, int(cy) + u)
+            pts.append((X, Y, rs.randrange(1, 10)))
+        cls = [ic.classify(*p[:2], box, M, H) for p in pts]
+        und = [i for i, c in enumerate(cls) if c == 0]
+        sure = sum(p[2] for p, c in zip(pts, cls) if c == 1)
+        tot = sure + sum(pts[i][2] for i in und)
+        if not und or tot == 0:
+            continue
+        Tw = rs.randrange(max(1, sure + 1), tot + 1) if sure < tot else tot
+        ncall += 1
+        if not ic.stage2(und, pts, box, M, H, tot - Tw):
+            continue
+        nacc += 1
+        for _ in range(60):
+            s = (s0 + rs.random() * ws) / (1 << ic.E); sy = (y0 + rs.random() * ws) / (1 << ic.E); t = (m0 + rs.random() * wt) / (1 << ic.K)
+            pose = pose_of(s, sy, t, cd)
+            cap = sum(w for X, Y, w in pts if inside_float(X, Y, *pose, cd)[0])
+            if cap < Tw:
+                bad += 1
+    print(f"conflict stage check: {ncall} calls, accepted {nacc} boxes, cases with capture < T at a random pose {bad}")
+    return bad == 0 and nacc > 0
+
+
+def test_apex_edge():
+    """Boxes whose upper end of s, sy is exactly the root end smax are re-split without an error and stay in [0, smax]."""
+    smax = 1024 << ic.E; w = 1 << (ic.E - 6); m1 = 1 << 20
+    kids = ic.apex_pieces((smax - w, smax, 0, 0, smax - w, smax, 0, 0, 0, m1), smax)
+    inside = kids is not None and all((k[1] << ic.K) + max(k[3], 0) * m1 <= smax << ic.K and
+                                      (k[5] << ic.K) + max(k[7], 0) * m1 <= smax << ic.K for k in kids)
+    # an integer lower end next to smax would stick out above smax: not re-split
+    none = ic.apex_pieces((smax - (1 << ic.E), smax, 0, 0, smax - (1 << ic.E), smax, 0, 0, 0, m1), smax) is None
+    print(f"re-split at the root end: inside the root range {inside}, refused when it would leave it {none}")
+    return inside and none
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def write_cert(path, L, pts):
+    with open(path, "w") as f:
+        f.write(f"{L} 1 1000 1 {len(pts)}\n")
+        for x, y, w in pts:
+            f.write(f"{x} {y} {w}\n")
+
+
+def test_rejections():
+    """Inputs and options that must not be reported as a pass (exit status and printed conclusion)."""
+    results = []
+    with tempfile.TemporaryDirectory() as td:
+        def script(name, *args):
+            return subprocess.run([sys.executable, os.path.join(HERE, name), *map(str, args)], capture_output=True,
+                                  text=True, cwd=td,
+                                  encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+
+        def expect(label, p, passes):
+            said = "Conclusion: capture >=" in p.stdout
+            good = (p.returncode == 0 and said) if passes else (p.returncode != 0 and not said)
+            results.append(good)
+            print(f"  {label}: exit {p.returncode}, {'as expected' if good else 'NOT as expected'}")
+
+        right = os.path.join(td, "right.txt"); wrong = os.path.join(td, "wrong.txt"); empty = os.path.join(td, "empty.txt")
+        write_cert(right, 2, d4(2000, [(900, 900, 1)]))
+        write_cert(wrong, 2, d4(2000, [(500, 500, 1)]))
+        write_cert(empty, 2, [])
+        par = "interval_cover_par.py"; one = "interval_cover.py"
+        expect("parallel, correct cover", script(par, right, "--workers", 2, "--ns", 2), True)
+        expect("parallel, wrong cover", script(par, wrong, "--workers", 2, "--ns", 2), False)
+        expect("parallel, empty certificate", script(par, empty, "--workers", 2, "--ns", 2), False)
+        expect("parallel, --ns -1", script(par, wrong, "--ns", -1), False)
+        expect("parallel, --ns 0", script(par, wrong, "--ns", 0), False)
+        expect("parallel, --workers 0", script(par, right, "--workers", 0), False)
+        expect("single, correct cover", script(one, right, "--minutes", 5), True)
+        expect("single, wrong cover", script(one, wrong, "--minutes", 5), False)
+        expect("single, empty certificate", script(one, empty, "--minutes", 5), False)
+        expect("single, --sub with t > 7/16", script(one, wrong, "--sub", 0, 1, 0, 1, "5/4", "13/8"), False)
+        expect("single, --sub with s beyond the root box", script(one, right, "--sub", 0, 4096, 0, 1, 0, "1/1024"), False)
+        expect("single, --sub with s < 0", script(one, right, "--sub", -1, 1, 0, 1, 0, "1/1024"), False)
+        expect("single, --sub removed entirely by symmetry", script(one, right, "--sub", 501, 512, 501, 512, "1/64", "1/8"), False)
+
+        # run_batch.py: a stale result file, a replaced certificate, and a wrong expectation
+        batch = os.path.join("other_certs", "run_batch.py")
+        work = os.path.join(td, "work"); outdir = os.path.join(td, "out")
+        os.makedirs(os.path.join(work, "orig")); os.makedirs(os.path.join(outdir, "results"))
+
+        def run_batch(name, path_cert, orig_cert, workers):
+            for dst, src in ((os.path.join(work, name + ".txt"), path_cert),
+                             (os.path.join(work, "orig", name + ".txt"), orig_cert)):
+                with open(src) as f, open(dst, "w") as g:
+                    g.write(f.read())
+            p = script(batch, work, "--only", name, "--outdir", outdir, "--workers", workers)
+            summ = json.load(open(os.path.join(outdir, "summary.json"), encoding="utf-8"))
+            return p.returncode, summ[name]["verdict"]
+
+        def expect_batch(label, got, want):
+            good = got == want
+            results.append(good)
+            print(f"  {label}: exit {got[0]}, verdict {got[1]}, {'as expected' if good else 'NOT as expected'}")
+
+        name = "s12_56points_3.8"
+        expect_batch("batch, correct cover expected to pass", run_batch(name, right, right, 2), (0, "pass"))
+        expect_batch("batch, child fails with the earlier result present", run_batch(name, right, right, 0), (1, "error"))
+        expect_batch("batch, converted file differs from the original", run_batch(name, right, wrong, 2), (1, "error"))
+        expect_batch("batch, correct cover where a failure is expected",
+                     run_batch("control1_lowered_orbit", right, right, 2), (1, "pass"))
+    print(f"rejection tests: {sum(results)} of {len(results)} as expected")
+    return all(results)
 
 
 def test_bound_exact(trials=3000, seed=5):
@@ -223,6 +343,8 @@ if __name__ == "__main__":
     ok &= test_classify(seed=4, wedge=True)
     ok &= test_bip_identity()
     ok &= test_bip_sound()
+    ok &= test_pair_sound()
+    ok &= test_apex_edge()
     ok &= test_bound_exact()
     ok &= test_apex_cover()
     ok &= test_pos_open()
@@ -236,4 +358,6 @@ if __name__ == "__main__":
     ok &= case("C side 2, 1 centre point (correct, zero slack)", 2000, [(1000, 1000, 1)], 1, "holds for all poses")
     # (D) 1 point shifted by 0.001 from the centre of a side-2 container: the square [0,1]^2 in the lower-left corner misses it -> a violation must be found (not D4-invariant, but the violation shows up in the reduced range alone)
     ok &= case("D side 2, 1 point shifted 0.001 from the centre (wrong)", 2000, [(1001, 1001, 1)], 1, "violation found")
+    ok &= test_rejections()
     print("All as expected" if ok else "Some results differ from the expected ones")
+    sys.exit(0 if ok else 1)

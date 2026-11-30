@@ -38,9 +38,11 @@ A lower bound s(*n*) ≥ *k* from a point-weight certificate has three parts:
    squares strictly inside the enlarged ones; they are pairwise disjoint, so
    *n* ≤ *M*, a contradiction.
 
-This repository checks **(1) and (2)** in exact integer and rational
-arithmetic. It does **not** check (3); see Hosono's READMEs (and, for *n* = 21,
-his Lean files).
+This repository checks **(2)**, and the non-negativity and D4 invariance in
+(1), in exact integer and rational arithmetic. The total mass *M* is computed
+exactly and printed (or written to the JSON), but *M* < *n* is **not** tested by
+the code: compare it with *n* yourself (the tables here list it). It does
+**not** check (3); see Hosono's READMEs (and, for *n* = 21, his Lean files).
 
 The claim is therefore limited to:
 
@@ -182,10 +184,12 @@ python interval_cover_par.py certificates/n45-cover.txt --workers 8 --ns 4 --out
 python interval_cover_par.py certificates/n61-cover.txt --workers 8 --ns 4 --out run_n61.json
 ```
 
-Each run must print the θ = 0 line with `>= T` and end with the line
-`Conclusion: capture >= T for every pose in the whole region (exact)`.
-The JSON must have `axis.ok: true` and list every sub-box with `done: true`,
-`viol: 0`, `fails: 0`.
+Each run must print the θ = 0 line with `>= T`, end with the line
+`Conclusion: capture >= 1 for every pose in the whole region (exact)` (up to
+v0.2.0 the line printed the letter `T` instead of its value) and exit with
+status 0. The JSON must have `ok: true` (written since v0.2.1) and
+`axis.ok: true`, and list every sub-box with `done: true`, `viol: 0`,
+`fails: 0`.
 
 Our runs (2026-11-01, AMD Ryzen 7 5800X, 15 workers, one certificate after another):
 
@@ -203,7 +207,7 @@ explicitly, but there is no reason to remove the remaining assertions either.)
 
 ## Tests
 
-`interval_cover_tests.py` (all counts of mismatches must be 0, and the last line must be `All as expected`):
+`interval_cover_tests.py` (all counts of mismatches must be 0, the last line must be `All as expected` and the exit status 0):
 
 - classification of points as in/out against random poses in random boxes,
   including wedge-coordinate boxes (3,000 boxes × 20 poses each);
@@ -216,7 +220,13 @@ explicitly, but there is no reason to remove the remaining assertions either.)
   rational r ∈ (0, 1] (1,498 polynomials, many with d₀ = 0);
 - the θ = 0 enumeration against direct counting at random axis-parallel poses,
   many of them exactly at break values (60 small certificates × 200 poses);
-- four tiny certificates with known answers (two correct, two wrong).
+- four tiny certificates with known answers (two correct, two wrong);
+- boxes accepted by the pair (conflict) stage, sampled at random poses;
+- wedge re-parametrisation of boxes at the upper end of the root box;
+- inputs and options that must not be reported as a pass (wrong or empty
+  certificates, `--ns` and `--workers` below 1, `--sub` outside the root box, a
+  stale result file, a converted file that differs from the original, a verdict
+  that differs from the expected one).
 
 `interval_cover_probe.py <certificate>` looks for false acceptances on a real
 certificate: it picks a pose P, computes its capture W(P) directly from the
@@ -244,8 +254,9 @@ The record is `results/interval_par_n21_mutant.json`.
 
 ## Other certificates (v0.2.0)
 
-Run on 2026-11-05 with the checker of v0.1.0 (the acceptance logic of
-`interval_cover.py` and `interval_cover_par.py` is unchanged). The tools are in
+Run on 2026-11-05 with the checker of v0.1.0 (v0.2.0 left
+`interval_cover.py` and `interval_cover_par.py` unchanged; for v0.2.1 see
+[Fixes in v0.2.1](#fixes-in-v021)). The tools are in
 [`other_certs/`](other_certs/); the records are `other_certs/summary.json`
 (one entry per certificate) and `other_certs/results/*.json` (per sub-box).
 
@@ -387,6 +398,44 @@ python other_certs/check_pose.py work/mut_4.9950_rot.txt 2012089/512 4088695/102
 ```
 
 Repeating step 1 in a fresh folder gave byte-identical converted files for all 21.
+
+`run_batch.py` exits with status 0 only if every certificate it was asked to run
+got the expected verdict (since v0.2.1 the two controls of unknown status are
+listed with the verdicts found here).
+
+## Fixes in v0.2.1
+
+A code review of v0.2.0 (2026-11-30, by an AI model) found ways to get a "pass"
+that is not justified. The published results are not affected: every passing
+record has all its 36 or 64 sub-boxes and no undecided one.
+
+- `interval_cover_par.py --ns -1` examined no sub-box and reported the whole
+  region as passed. `--ns` and `--workers` must now be at least 1, and a run
+  without a sub-box or a box does not pass.
+- `interval_cover.py --sub` accepted t > 7/16, where the choice of interval
+  ends is not valid. The range must now lie inside the root box.
+- `run_batch.py` could read the result file of an earlier run when the checker
+  had failed. It now removes it first, checks that the result belongs to the
+  input and to a finished run, and rejects a converted file that differs from
+  the original.
+- Exit status: `interval_cover.py`, `interval_cover_par.py`,
+  `interval_cover_tests.py`, `interval_cover_probe.py`, `run_batch.py` and
+  `make_rot_mutant.py` now return a non-zero status when they fail.
+- Smaller: an assertion failure when a root box ends exactly at half the
+  container; `make_mutant.py` accepted a negative `--delta`; `json2txt.py` read
+  decimal numbers through floating point; the unused `--mutant shift` of
+  `prep_cert.py` (it did not keep D4 symmetry) is removed.
+
+The acceptance tests on boxes (the interval bounds, the two matching stages and
+the θ = 0 enumeration) are unchanged.
+
+Re-run on 2026-12-01 with the v0.2.1 tools: the three Hosono certificates and
+all 21 batch entries gave the same verdicts as the published records. One
+entry differs in how it ends: `control2_scaled_further` was recorded as `error`
+(the run was cut short) and now gives `fail`, because a θ = 0 violation is
+written first and the verdict no longer depends on the later box search
+finishing. The 4 failing entries decided by the θ = 0 check were run with a
+shorter time limit per sub-box (the verdict does not depend on it).
 
 ## Limitations
 

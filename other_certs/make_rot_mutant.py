@@ -53,7 +53,7 @@ def main():
             if not ax["ok"]:
                 continue
             Wn = capture(npts, cd, s, sy, t)
-            assert Wn < wd
+            ic.need(Wn < wd, "the capture at the chosen pose did not drop below 1")
             with open(a.out, "w") as f:
                 f.write(f"{L} {cd} {cd} {wd} {len(npts)}\n")
                 for x, y, w in npts: f.write(f"{x} {y} {w}\n")
@@ -63,7 +63,7 @@ def main():
                         axis_min_after_f=float(ax["min"]))
             json.dump(info, open(a.out + ".json", "w"), indent=1)
             print(json.dumps(info, ensure_ascii=False)); return
-    print("not found")
+    sys.exit("not found")
 
 
 if __name__ == "__main__":

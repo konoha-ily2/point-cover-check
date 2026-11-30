@@ -6,7 +6,6 @@
 #  - --mutant builds a negative control (a certificate broken on purpose):
 #      scale p/q   multiply every weight by p/q (weight denominator times q, numerators times p)
 #      dropmax k   set the k-th heaviest D4 orbit (0-based) to 0
-#      shift dx    move the D4 orbit with the smallest positive x away from the centre by dx coordinate units
 import sys, argparse
 from fractions import Fraction as F
 
@@ -62,18 +61,6 @@ def main():
                 j = int(val); o = sorted(orbs, key=lambda o: (-orbs[o], sorted(o)))[j]
                 for p in o: d[p] = 0
                 note = f"orbit {sorted(o)[0]} (mass {F(orbs[o], wd)}) set to 0"
-            elif kind == "shift":
-                dx = int(val)
-                # take the weighted orbit farthest from the centre (nearest a corner) and move it dx toward the corner (mapped by D4)
-                o = max((o for o in orbs if orbs[o] > 0), key=lambda o: (min(abs(2 * x - Lc) + abs(2 * y - Lc) for x, y in o), sorted(o)))
-                nd = {p: w for p, w in d.items() if p not in o}
-                for (x, y) in o:
-                    nx = x - dx if 2 * x < Lc else x + dx
-                    ny = y - dx if 2 * y < Lc else y + dx
-                    nx = min(max(nx, 0), Lc); ny = min(max(ny, 0), Lc)
-                    nd[(nx, ny)] = nd.get((nx, ny), 0) + d[(x, y)]
-                d = nd
-                note = f"orbit {sorted(o)[0]} moved {dx}/{cd} toward the corner"
             else:
                 sys.exit("unknown mutant")
             pts = [(x, y, w) for (x, y), w in sorted(d.items())]

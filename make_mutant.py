@@ -16,6 +16,8 @@ if __name__ == "__main__":
     pts = [(v[3 * i], v[3 * i + 1], v[3 * i + 2]) for i in range(cnt)]
     L = F(sn, sd) * cd; assert L.denominator == 1; L = int(L)
     d = F(a.delta) * wd; assert d.denominator == 1; d = int(d)
+    if d <= 0:
+        raise SystemExit("--delta must be positive")
     x, y = a.X, a.Y
     orb = {(x, y), (L - x, y), (x, L - y), (L - x, L - y), (y, x), (L - y, x), (y, L - x), (L - y, L - x)}
     hit = [p for p in pts if (p[0], p[1]) in orb]

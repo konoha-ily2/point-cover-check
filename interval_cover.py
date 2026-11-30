@@ -3,6 +3,7 @@
 # What is checked: for every closed unit square contained in the container of side L, the captured weight is >= T.
 # Usage: python interval_cover.py <point file> [--T 1] [--minutes 25] [--tmin-num 0 --tmin-den 1]
 # The point file has the same format as Hosono's FORMAT.md (side_num side_den coord_den weight_den count, then X Y w lines).
+# Exit status: 0 only if the capture was shown to be >= T on the requested range; 1 otherwise.
 # Method and limitations: see README.md.
 #
 # How a pose is described (assuming D4-symmetric weights, reduced to 1/8: cx <= L/2, cy <= L/2, theta in [0, pi/4])
@@ -331,7 +332,8 @@ def apex_pieces(box, smax_e):
       e = s0:  s = e + t*u (u in [0, U])  and  s = S0 + U*t (S0 in [s0, s1])
       e = s1:  s = e - t*u (u in [0, U])  and  s = S0 - U*t (S0 in [s0, s1])
     For every t in [0, m1], the union of the two contains [s0, s1] (the part that sticks out is poses inside the container;
-    checking it does not affect soundness). If there is no integer end, no re-split is done. Returns None if nothing was re-split."""
+    checking it does not affect soundness). If there is no integer end, or if a re-split box would leave [0, smax], no
+    re-split is done. Returns None if nothing was re-split."""
     s0, s1, u0, u1, y0, y1, v0, v1, m0, m1 = box
     one = 1 << E
     def split(a0, a1):
@@ -349,8 +351,12 @@ def apex_pieces(box, smax_e):
         for b in py:
             # check that the poses stay inside the container (s, sy in [0, smax])
             for lo, hi, w0, w1 in (a, b):
-                assert lo + min(w0, 0) * m1 // (1 << K) - 1 >= 0 or min(w0, 0) == 0
-                assert hi + max(w1, 0) * m1 // (1 << K) + 1 <= smax_e
+                # exact comparison at t = m1, where the poses reach lo + min(w0, 0)*t and hi + max(w1, 0)*t.
+                # If they would leave [0, smax], the box is split in the ordinary way instead.
+                if w0 < 0 and (lo << K) + w0 * m1 < 0:
+                    return None
+                if w1 > 0 and (hi << K) + w1 * m1 > smax_e << K:
+                    return None
             out.append((a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], m0, m1))
     return out
 
@@ -420,7 +426,12 @@ def run(L, cd, wd, pts, T, minutes, tmin=F(0), max_fail=50, log=print, sub=None,
         q = [sub[0] * (1 << E), sub[1] * (1 << E), sub[2] * (1 << E), sub[3] * (1 << E), sub[4] * (1 << K), sub[5] * (1 << K)]
         need(all(F(v).denominator == 1 for v in q), "--sub needs s, sy to be multiples of 2^-E and t a multiple of 2^-K")
         q = [int(v) for v in q]
-        need(q[0] <= q[1] and q[2] <= q[3] and 0 <= q[4] <= q[5], "--sub has an interval in the wrong order, or t < 0")
+        need(q[0] <= q[1] and q[2] <= q[3] and q[4] <= q[5], "--sub has an interval in the wrong order")
+        # The choice of the interval ends in classify relies on the signs of the coefficients for 0 <= t <= 7/16, and the
+        # containment of the poses relies on 0 <= s, sy <= smax, so a range outside the root box is rejected.
+        need(0 <= q[4] and q[5] <= tmax, "--sub needs 0 <= t <= 7/16")
+        need(0 <= q[0] and q[1] <= smax << E and 0 <= q[2] and q[3] <= smax << E,
+             f"--sub needs 0 <= s, sy <= {smax} (coordinate units)")
         root = (q[0], q[1], 0, 0, q[2], q[3], 0, 0, q[4], q[5])
     pos = [p for p in pts if p[2] > 0]
     stack = [(root, 0, list(range(len(pos))), 0, F(1))]  # (box, decided weight, undecided points, depth, volume fraction)
@@ -522,6 +533,8 @@ if __name__ == "__main__":
     a = ap.parse_args()
     L, cd, wd, pts = load(a.path)
     T = F(a.T)
+    need(a.minutes > 0, "--minutes must be positive")
+    need(T > 0, "the threshold T must be positive")
     dup, sym, mass = check_data(L, cd, wd, pts)
     print(f"L={L}/{cd} points {len(pts)} total mass {float(mass):.10f} ({mass}) duplicates {dup} D4-invariant {sym} threshold T={T}")
     if not sym:
@@ -545,10 +558,16 @@ if __name__ == "__main__":
         ax = axis_check(L, cd, wd, pts, T); ax_ok = ax["ok"]
         print(f"poses with theta = 0 (whole container, candidates {ax['ncand'][0]}x{ax['ncand'][1]}): minimum capture {float(ax['min']):.10f}"
               f" (s = {float(ax['s'])}, sy = {float(ax['sy'])}) {'>= T' if ax_ok else '< T (violation)'}")
+    # a run that examined no box proves nothing (e.g. a --sub range that lies entirely in the part removed by symmetry)
+    passed = ax_ok and r["done"] and r["nbox"] > 0 and not r["viol"] and not r["fails"]
     if not ax_ok:
         print("Conclusion: capture < T at a pose with theta = 0 (violation)")
-    elif r["done"] and not r["viol"] and not r["fails"] and (sub is not None or a.tmin_num != 0):
+    elif passed and (sub is not None or a.tmin_num != 0):
         print(f"Conclusion: capture >= {T} for every pose in the given range (--sub / --tmin) (exact). Not a proof for the whole region")
-    elif r["done"] and not r["viol"] and not r["fails"]:
+    elif passed:
         print(f"Conclusion: capture >= {T} for every pose (exact). Total mass/T = {float(n_needed):.8f}, so "
               f"more than {float(n_needed):.8f} unit squares do not fit in a container of side less than {L}/{cd}")
+    else:
+        print(f"Conclusion: NOT shown that capture >= {T} (violation, undecided, or no box examined)")
+    # exit status: 0 only if the capture was shown to be >= T on the range that was asked for
+    sys.exit(0 if passed else 1)
